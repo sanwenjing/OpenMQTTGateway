@@ -170,7 +170,18 @@ void announceGatewayTriggerTypeToHASS(uint64_t MQTTvalue) {
  * @param None
  * @return void
  */
+volatile unsigned long g_rcIsrCount = 0;
+volatile unsigned long g_rcDecodeCount = 0;
+
 void RFtoX() {
+  // 调试用：每 5 秒打印一次中断次数/解码次数/引脚电平
+  static unsigned long lastRfBeat = 0;
+  if (millis() - lastRfBeat > 5000) {
+    lastRfBeat = millis();
+    THEENGS_LOG_NOTICE(F("[RF] HB isr=%lu dec=%lu lvl=%d" CR), (unsigned long)g_rcIsrCount,
+                       (unsigned long)g_rcDecodeCount, digitalRead(RF_RECEIVER_GPIO));
+  }
+
   if (mySwitch.available()) {
     StaticJsonDocument<JSON_MSG_BUFFER> RFdataBuffer;
     JsonObject RFdata = RFdataBuffer.to<JsonObject>();
@@ -204,6 +215,9 @@ void RFtoX() {
 #  ifdef ZradioCC1101 // set Receive off and Transmitt on
     RFdata["frequency"] = iRFConfig.getFrequency();
 #  endif
+
+    THEENGS_LOG_NOTICE(F("[RF] RX proto:%d bits:%d val:%u" CR), (int)mySwitch.getReceivedProtocol(),
+                       (int)mySwitch.getReceivedBitlength(), (unsigned long)MQTTvalue);
 
     mySwitch.resetAvailable();
 
@@ -306,9 +320,12 @@ void XtoRF(const char* topicOri, const char* datacallback) {
   }
 #    ifdef ZradioCC1101 // set Receive on and Transmitt off
   ELECHOUSE_cc1101.SetRx(iRFConfig.getFrequency());
+#    endif
+  // Always restore the receiver after sending. Previously this was only done for
+  // CC1101 builds, so on plain RC-Switch boards the receiver stayed disabled after
+  // the first transmission and no RF signal could be received anymore.
   mySwitch.disableTransmit();
   mySwitch.enableReceive(RF_RECEIVER_GPIO);
-#    endif
 }
 #  endif
 
@@ -359,9 +376,10 @@ void XtoRF(const char* topicOri, JsonObject& RFdata) {
       mySwitch.setProtocol(valuePRT, valuePLSL);
       mySwitch.send(data, valueBITS);
       THEENGS_LOG_NOTICE(F("[RF] MQTTtoRF OK" CR));
-      // we acknowledge the sending by publishing the value to an acknowledgement topic, for the moment even if it is a signal repetition we acknowledge also
-      RFdata["origin"] = subjectGTWRFtoMQTT;
-      enqueueJsonObject(RFdata);
+      // Acknowledge the transmission in the same JSON shape the plain-string path
+      // uses ({"value":N}), so a single HA value_template works for both formats.
+      String rfAck = "{\"value\":" + String((unsigned long)data) + "}";
+      pub(subjectGTWRFtoMQTT, rfAck.c_str());
       mySwitch.setRepeatTransmit(RF_EMITTER_REPEAT); // Restore the default value
     }
 
@@ -415,5 +433,25 @@ void enableRFReceive(
 
   THEENGS_LOG_TRACE(F("[RF] Setup command topic: %s%s%s\n Setup done" CR), (const char*)mqtt_topic, (const char*)gateway_name, (const char*)subjectMQTTtoRF);
 }
+
+#  if defined(ESP8266) && defined(ZWEBUI8266)
+// 供 webServer8266 调用：网页上直接发一个码
+bool webSendRF(unsigned long value, int protocol, int pulseLength, int bits) {
+  if (protocol <= 0)
+    protocol = 1;
+  if (pulseLength <= 0)
+    pulseLength = 350;
+  if (bits <= 0)
+    bits = 24;
+  THEENGS_LOG_NOTICE(F("[RF] WEB send v=%lu p=%d pl=%d b=%d" CR), value, protocol, pulseLength, bits);
+  mySwitch.disableReceive();
+  mySwitch.enableTransmit(RF_EMITTER_GPIO);
+  mySwitch.setProtocol((unsigned int)protocol, (unsigned int)pulseLength);
+  mySwitch.send(value, bits);
+  mySwitch.disableTransmit();
+  mySwitch.enableReceive(RF_RECEIVER_GPIO);
+  return true;
+}
+#  endif
 
 #endif

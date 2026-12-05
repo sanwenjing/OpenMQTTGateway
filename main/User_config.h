@@ -175,6 +175,15 @@
 #  define mqtt_max_payload_size JSON_MSG_BUFFER_MAX + mqtt_topic_max_size + 10 // maximum size of the MQTT payload
 #endif
 
+// Local, unversioned overrides: broker credentials, WiFi credentials, anything
+// you do not want to publish. Copy main/secrets.example.h to main/secrets.h and
+// fill it in; main/secrets.h is git-ignored.
+#if defined(__has_include)
+#  if __has_include("secrets.h")
+#    include "secrets.h"
+#  endif
+#endif
+
 #ifndef MQTT_USER
 #  define MQTT_USER "your_username"
 #endif
@@ -541,10 +550,87 @@ extern ss_cnt_parameters cnt_parameters_array[];
 #endif
 
 #ifdef ESP8266
-//#  define TRIGGER_GPIO 14 // pin D5 as full reset button (long press >10s)
+//#  define TRIGGER_GPIO 14 // pin D5, kept for reference: the default pin is now set below
 #elif defined(ESP32)
-//#  define TRIGGER_GPIO 0 // boot button as full reset button (long press >10s)
 //#  define NO_INT_TEMP_READING true //Define if we don't want internal temperature reading for the ESP32
+#endif
+
+/*------------------RESET BUTTONS (network / factory)----------------------*/
+/*
+ * Two buttons, both wired between the GPIO and GND (active low, internal pull-up).
+ * The buttons are only read during the first ResetBootWindowMs after boot, never at runtime:
+ *
+ *   press ONE  -> erase the WiFi credentials and the remembered networks, keep the MQTT
+ *                 settings, reboot: with no credentials left the gateway opens the config portal.
+ *   press BOTH -> factory reset (SPIFFS + NVS), the gateway comes back with the config portal.
+ *   press NONE -> connect with the saved credentials and keep retrying forever. When the network
+ *                 cannot be reached no portal is opened and no reboot happens, except after
+ *                 OMG_WIFI_REBOOT_AFTER_MS of continuous failure (last resort watchdog).
+ *
+ * Chosen pins have an internal pull-up and are neither strapping pins nor used by the modules
+ * of this repository. Avoid GPIO 34-39 here: they are input only, without any pull-up.
+ * A conflict with a module pin is reported at compile time (see main.cpp).
+ */
+/* RESET_BTN_GPIO / RESET_BTN_GPIO_2 are new names on purpose: TRIGGER_GPIO already belongs to
+ * the GPIO input sensor / legacy erase button and must not be re-used here. */
+#if !defined(OMG_RESET_BUTTONS)
+#  if defined(ESP32) // pins 33 / 32 are free in every ESP32 env of this repository
+#    define OMG_RESET_BUTTONS 1
+#  else
+#    define OMG_RESET_BUTTONS 0 // ESP8266: define RESET_BTN_GPIO yourself to enable the buttons
+#  endif
+#endif
+
+#if OMG_RESET_BUTTONS || defined(RESET_BTN_GPIO)
+#  undef OMG_RESET_BUTTONS
+#  define OMG_RESET_BUTTONS 1 // defining the pin is enough to enable the feature (ESP8266, AVR...)
+#  if !defined(RESET_BTN_GPIO)
+#    if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32H2)
+#      define RESET_BTN_GPIO 6
+#    else
+#      define RESET_BTN_GPIO 33
+#    endif
+#  endif
+#  if !defined(RESET_BTN_GPIO_2) // backup button, same behaviour as the first one
+#    if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32H2)
+#      define RESET_BTN_GPIO_2 7
+#    else
+#      define RESET_BTN_GPIO_2 32
+#    endif
+#  endif
+#endif
+
+#ifndef ResetHoldMs
+#  define ResetHoldMs 1000 // a button must stay low that long to be taken into account
+#endif
+#ifndef ResetBootWindowMs
+#  define ResetBootWindowMs 10000 // buttons are only watched during that window after boot
+#endif
+#ifndef ResetQuietExitMs
+#  define ResetQuietExitMs 1500 // leave the boot window early when nothing has been pressed for that long
+#endif
+
+// Boards without GPIO (plain Arduino) keep the feature compiled out
+#if !defined(RESET_BTN_GPIO) || !defined(RESET_BTN_GPIO_2)
+#  undef OMG_RESET_BUTTONS
+#  define OMG_RESET_BUTTONS 0
+#endif
+
+/*----------------------NETWORK RECONNECTION-------------------------------*/
+#ifndef OMG_WIFI_RETRY_MIN_MS
+#  define OMG_WIFI_RETRY_MIN_MS 1000 // first retry delay
+#endif
+#ifndef OMG_WIFI_RETRY_MAX_MS
+#  define OMG_WIFI_RETRY_MAX_MS 60000 // backoff ceiling between two rounds of attempts
+#endif
+#ifndef OMG_WIFI_ATTEMPT_MS
+#  define OMG_WIFI_ATTEMPT_MS 15000 // time given to one access point to answer (scan + DHCP)
+#endif
+#ifndef OMG_WIFI_SOFT_RESET_MS
+#  define OMG_WIFI_SOFT_RESET_MS (30UL * 60UL * 1000UL) // restart the WiFi stack (not the chip) after that long offline
+#endif
+#ifndef OMG_WIFI_REBOOT_AFTER_MS
+#  define OMG_WIFI_REBOOT_AFTER_MS (6UL * 60UL * 60UL * 1000UL) // last resort watchdog, 0 to disable
 #endif
 
 //      VCC   ------------D|-----------/\/\/\/\ -----------------  Arduino PIN

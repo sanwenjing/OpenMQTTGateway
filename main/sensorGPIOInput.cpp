@@ -33,11 +33,7 @@
 #  include "config_GPIOInput.h"
 
 extern void ActuatorTrigger();
-extern void eraseConfig();
 
-#  if defined(TRIGGER_GPIO) && INPUT_GPIO == TRIGGER_GPIO
-unsigned long resetTime = 0;
-#  endif
 unsigned long lastDebounceTime = 0;
 int InputState = 3; // Set to 3 so that it reads on startup
 int previousInputState = 3;
@@ -64,27 +60,9 @@ void MeasureGPIOInput() {
     // whatever the reading is at, it's been there for longer than the debounce
     // delay, so take it as the actual current state:
     yield();
-#  if defined(TRIGGER_GPIO) && INPUT_GPIO == TRIGGER_GPIO && !defined(ESPWifiManualSetup)
-    if (reading == LOW) {
-      if (resetTime == 0) {
-        resetTime = millis();
-      } else if ((millis() - resetTime) > 3000) {
-        THEENGS_LOG_TRACE(F("Button Held" CR));
-        gatewayState = GatewayState::WAITING_ONBOARDING;
-// Switching off the relay during reset or failsafe operations
-#    ifdef ZactuatorONOFF
-        uint8_t level = digitalRead(ACTUATOR_ONOFF_GPIO);
-        if (level == ACTUATOR_ON) {
-          ActuatorTrigger();
-        }
-#    endif
-        THEENGS_LOG_NOTICE(F("Erasing ESP Config, restarting" CR));
-        eraseConfig();
-      }
-    } else {
-      resetTime = 0;
-    }
-#  endif
+    // The reset is handled once at boot (see checkResetButtonsAtBoot in main.cpp).
+    // It used to be triggered from here after a 3 s press, which made an accidental
+    // configuration erase far too easy on a noisy pin.
     // if the Input state has changed:
     if (reading != InputState) {
       THEENGS_LOG_TRACE(F("Creating GPIOInput buffer" CR));

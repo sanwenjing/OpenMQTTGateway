@@ -34,6 +34,10 @@
 #include "LEDManager.h"
 #include "TheengsCommon.h"
 #include "TheengsUtils.h"
+#include "netProfiles.h"
+#if defined(ESP8266) && defined(ZWEBUI8266)
+#  include "webServer8266.h"
+#endif
 
 #if defined(CONFIG_IDF_TARGET_ESP32) && !defined(ZgatewayBT) && !defined(USE_BLUFI)
 #  include "esp_bt.h" // esp_bt_mem_release() — BT DRAM reclaim in setup()
@@ -244,6 +248,62 @@ extern void set_blufi_mfg_data();
 #endif
 /*------------------------------------------------------------------------*/
 
+/*  Compile time check of the reset button pins.
+ *  A silent overlap with a module pin would give a gateway that reboots into the config portal
+ *  or an actuator that clicks every time the button is pressed. Better to fail the build.
+ */
+#if OMG_RESET_BUTTONS
+#  if defined(RF_RECEIVER_GPIO) && (RESET_BTN_GPIO == RF_RECEIVER_GPIO || RESET_BTN_GPIO_2 == RF_RECEIVER_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with RF_RECEIVER_GPIO"
+#  endif
+#  if defined(RF_EMITTER_GPIO) && (RESET_BTN_GPIO == RF_EMITTER_GPIO || RESET_BTN_GPIO_2 == RF_EMITTER_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with RF_EMITTER_GPIO"
+#  endif
+#  if defined(IR_RECEIVER_GPIO) && (RESET_BTN_GPIO == IR_RECEIVER_GPIO || RESET_BTN_GPIO_2 == IR_RECEIVER_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with IR_RECEIVER_GPIO"
+#  endif
+#  if defined(IR_EMITTER_GPIO) && (RESET_BTN_GPIO == IR_EMITTER_GPIO || RESET_BTN_GPIO_2 == IR_EMITTER_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with IR_EMITTER_GPIO"
+#  endif
+#  if defined(ACTUATOR_ONOFF_GPIO) && (RESET_BTN_GPIO == ACTUATOR_ONOFF_GPIO || RESET_BTN_GPIO_2 == ACTUATOR_ONOFF_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with ACTUATOR_ONOFF_GPIO"
+#  endif
+#  if defined(FASTLED_DATA_GPIO) && (RESET_BTN_GPIO == FASTLED_DATA_GPIO || RESET_BTN_GPIO_2 == FASTLED_DATA_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with FASTLED_DATA_GPIO"
+#  endif
+#  if defined(CONNEX_CSN_GPIO) && (RESET_BTN_GPIO == CONNEX_CSN_GPIO || RESET_BTN_GPIO_2 == CONNEX_CSN_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with CONNEX_CSN_GPIO"
+#  endif
+#  if defined(DS1820_OWBUS_GPIO) && (RESET_BTN_GPIO == DS1820_OWBUS_GPIO || RESET_BTN_GPIO_2 == DS1820_OWBUS_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with DS1820_OWBUS_GPIO"
+#  endif
+#  if defined(DHT_RECEIVER_GPIO) && (RESET_BTN_GPIO == DHT_RECEIVER_GPIO || RESET_BTN_GPIO_2 == DHT_RECEIVER_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with DHT_RECEIVER_GPIO"
+#  endif
+#  if defined(HCSR501_GPIO) && (RESET_BTN_GPIO == HCSR501_GPIO || RESET_BTN_GPIO_2 == HCSR501_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with HCSR501_GPIO"
+#  endif
+#  if defined(SERIAL_RX_GPIO) && (RESET_BTN_GPIO == SERIAL_RX_GPIO || RESET_BTN_GPIO_2 == SERIAL_RX_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with SERIAL_RX_GPIO"
+#  endif
+#  if defined(SERIAL_TX_GPIO) && (RESET_BTN_GPIO == SERIAL_TX_GPIO || RESET_BTN_GPIO_2 == SERIAL_TX_GPIO)
+#    error "RESET_BTN_GPIO / RESET_BTN_GPIO_2 conflicts with SERIAL_TX_GPIO"
+#  endif
+#  if defined(ESP32)
+#    if !defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(CONFIG_IDF_TARGET_ESP32C6) && !defined(CONFIG_IDF_TARGET_ESP32H2)
+#      if RESET_BTN_GPIO > 39 || RESET_BTN_GPIO_2 > 39
+#        error "RESET_BTN_GPIO out of range for this ESP32 variant"
+#      endif
+#      if (RESET_BTN_GPIO >= 34 && RESET_BTN_GPIO <= 39) || (RESET_BTN_GPIO_2 >= 34 && RESET_BTN_GPIO_2 <= 39)
+#        error "GPIO 34-39 are input only and have no internal pull-up, they cannot be used for the reset buttons"
+#      endif
+#    endif
+#    if RESET_BTN_GPIO == RESET_BTN_GPIO_2
+#      error "RESET_BTN_GPIO and RESET_BTN_GPIO_2 must be different pins"
+#    endif
+#  endif
+#endif
+
 bool pub(JsonObject& data);
 bool pubMQTT(const char* topic, const char* payload);
 bool pubMQTT(const char* topic, const char* payload, bool retainFlag);
@@ -283,6 +343,10 @@ void MQTTHttpsFWUpdate(const char* topicOri, JsonObject& HttpsFwUpdateData);
 void setup_ethernet_esp32();
 void setupTLS(int index = CNT_DEFAULT_INDEX);
 void XtoSYS(const char* topicOri, JsonObject& SYSdata);
+bool wifiKeepAlive();
+bool wifiConnectAtBoot(uint32_t budgetMs);
+uint8_t checkResetButtonsAtBoot();
+void publishPendingOfflineStats();
 
 char ota_pass[parameters_size] = gw_password;
 #ifdef USE_MAC_AS_GATEWAY_NAME
@@ -1072,6 +1136,8 @@ void setupMQTT() {
     failure_number_mqtt = 0;
     // Once connected, publish an announcement...
     pub(will_Topic, Gateway_AnnouncementMsg, will_Retain);
+    // Report how long the gateway was offline, and why, on the first publication after the outage
+    publishPendingOfflineStats();
 
     if (cnt_parameters_backup) {
       // this was the first attempt to connect to a new server and it succeeded
@@ -1381,15 +1447,38 @@ void setup() {
     THEENGS_LOG_NOTICE(F("BT DRAM reclaimed: %d -> %d" CR), heapBeforeBtRelease, ESP.getFreeHeap());
   }
 #endif
-#if defined(TRIGGER_GPIO) && !defined(ESPWifiManualSetup)
-  pinMode(TRIGGER_GPIO, INPUT_PULLUP);
-  checkButton();
+#if OMG_RESET_BUTTONS
+  // The buttons are only watched during the boot window: no runtime reset, no accidental erase
+  uint8_t bootResetMode = checkResetButtonsAtBoot();
+#else
+  uint8_t bootResetMode = 0;
 #endif
 
   delay(100); //give time to start the flash and avoid issue when reading the preferences
 
   SYSConfig_init();
   SYSConfig_load();
+  netProfilesBegin(); // load the remembered WiFi networks before touching the radio
+
+#if OMG_RESET_BUTTONS
+  if (bootResetMode == 2) {
+    THEENGS_LOG_WARNING(F("Factory reset requested, erasing config" CR));
+    SPIFFS.begin(); // eraseConfig() formats the file system, it has to be mounted first
+    eraseConfig();  // formats SPIFFS, wipes NVS, then restarts
+  } else if (bootResetMode == 1) {
+    THEENGS_LOG_WARNING(F("Network reset requested, erasing WiFi credentials" CR));
+    WiFi.mode(WIFI_STA);
+    netProfilesClear();
+#if defined(ESP32)
+    WiFi.disconnect(true, true); // wifi off + erase the credentials stored in NVS
+#else
+    WiFi.disconnect(true);
+    ESP.eraseConfig();
+#endif
+    delay(200);
+    ESPRestart(10); // restart into the config portal, MQTT settings are kept
+  }
+#endif
 
   if (SYSConfig.offline) {
     gatewayState = GatewayState::OFFLINE;
@@ -1670,40 +1759,318 @@ void setup() {
   char jsonChar[100];
   serializeJson(modules, jsonChar, sizeof(jsonChar));
   THEENGS_LOG_NOTICE(F("OpenMQTTGateway modules: %s" CR), jsonChar);
+#if defined(ESP8266) && defined(ZWEBUI8266)
+  setupWebServer8266();
+  THEENGS_LOG_NOTICE(F("[WEB] http server started on port 80" CR));
+#endif
   THEENGS_LOG_NOTICE(F("************** Setup OpenMQTTGateway end **************" CR));
 }
 
-// Bypass for ESP not reconnecting automaticaly the second time https://github.com/espressif/arduino-esp32/issues/2501
-bool wifi_reconnect_bypass() {
-#if defined(ESP32) && defined(USE_BLUFI)
-  extern bool omg_blufi_ble_connected;
-  if (omg_blufi_ble_connected) {
-    THEENGS_LOG_NOTICE(F("BLUFI is connected, bypassing wifi reconnect" CR));
-    gatewayState = GatewayState::ONBOARDING;
-    return true;
-  }
-#endif
-  uint8_t wifi_autoreconnect_cnt = 0;
-#ifdef ESP32
-  while (WiFi.status() != WL_CONNECTED && wifi_autoreconnect_cnt < maxConnectionRetryNetwork) {
-#else
-  while (WiFi.waitForConnectResult() != WL_CONNECTED && wifi_autoreconnect_cnt < maxConnectionRetryNetwork) {
-#endif
-    THEENGS_LOG_NOTICE(F("Attempting Wifi connection with saved AP: %d" CR), wifi_autoreconnect_cnt);
+/*----------------------------------------------------------------------------*/
+/*                      WiFi reconnection / reset buttons                     */
+/*----------------------------------------------------------------------------*/
 
-    WiFi.begin();
-#if defined(WifiGMode) || defined(WifiPower)
-    setESPWifiProtocolTxPower();
-#endif
-    delay(1000);
-    wifi_autoreconnect_cnt++;
-  }
-  if (wifi_autoreconnect_cnt < maxConnectionRetryNetwork) {
-    return true;
-  } else {
-    return false;
+#define WIFI_CAUSE_NONE       0
+#define WIFI_CAUSE_AP_ABSENT  1
+#define WIFI_CAUSE_AUTH       2
+#define WIFI_CAUSE_DHCP       3
+
+static uint32_t wifiOfflineSince = 0; // 0 while connected
+static uint32_t wifiNextRoundAt = 0;
+static uint32_t wifiBackoffMs = OMG_WIFI_RETRY_MIN_MS;
+static uint32_t wifiLastSoftReset = 0;
+static uint32_t wifiAttemptStartedAt = 0;
+static bool wifiAttemptActive = false;
+static bool wifiProfileCaptured = false;
+static uint8_t wifiProfileCursor = 0;
+static uint8_t wifiAttemptsThisRound = 0;
+static uint32_t wifiOfflineAttempts = 0;
+static uint8_t wifiOfflineCause = WIFI_CAUSE_NONE;
+
+// offline statistics, published once the broker is reachable again
+static bool pendingOfflineStats = false;
+static uint32_t lastOfflineSeconds = 0;
+static uint32_t lastOfflineAttempts = 0;
+static uint8_t lastOfflineCause = WIFI_CAUSE_NONE;
+
+static const char* wifiCauseName(uint8_t cause) {
+  switch (cause) {
+    case WIFI_CAUSE_AP_ABSENT:
+      return "ap_absent";
+    case WIFI_CAUSE_AUTH:
+      return "auth_failed";
+    case WIFI_CAUSE_DHCP:
+      return "no_ip";
+    default:
+      return "unknown";
   }
 }
+
+static void wifiClassifyFailure() {
+  switch (WiFi.status()) {
+    case WL_NO_SSID_AVAIL:
+      wifiOfflineCause = WIFI_CAUSE_AP_ABSENT;
+      break;
+    case WL_CONNECT_FAILED:
+      wifiOfflineCause = WIFI_CAUSE_AUTH;
+      break;
+    default:
+      wifiOfflineCause = WIFI_CAUSE_DHCP;
+      break;
+  }
+}
+
+/**
+ * Start one connection attempt, walking through the remembered networks.
+ * Without any remembered network we fall back to the credentials stored by the wifi manager.
+ */
+static void wifiStartAttempt() {
+  char ssid[NET_PROFILE_SSID_LEN];
+  char pass[NET_PROFILE_PASS_LEN];
+  const int count = netProfilesCount();
+  bool started = false;
+
+  for (int i = 0; i < count; i++) {
+    const int index = (wifiProfileCursor + i) % count;
+    if (netProfilesGet(index, ssid, sizeof(ssid), pass, sizeof(pass))) {
+      THEENGS_LOG_NOTICE(F("[WiFi] trying %s (%d of %d)" CR), ssid, index + 1, count);
+      WiFi.begin(ssid, pass);
+      wifiProfileCursor = (index + 1) % count;
+      started = true;
+      break;
+    }
+  }
+  if (!started) {
+    THEENGS_LOG_NOTICE(F("[WiFi] trying the credentials saved by the wifi manager" CR));
+    WiFi.begin();
+  }
+
+#if defined(WifiGMode) || defined(WifiPower)
+  setESPWifiProtocolTxPower();
+#endif
+  wifiAttemptStartedAt = millis();
+  wifiAttemptActive = true;
+  wifiOfflineAttempts++;
+}
+
+/**
+ * Restart the WiFi stack without rebooting the chip. This recovers from a wedged driver,
+ * which is the only failure mode a "wait forever" strategy could not get out of.
+ */
+static void wifiSoftReset() {
+  THEENGS_LOG_WARNING(F("[WiFi] stack soft reset after %lu s offline" CR), (millis() - wifiOfflineSince) / 1000);
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  delay(100);
+  WiFi.mode(WIFI_STA);
+  wifiLastSoftReset = millis();
+  wifiAttemptActive = false;
+  wifiAttemptsThisRound = 0;
+  wifiBackoffMs = OMG_WIFI_RETRY_MIN_MS;
+  wifiNextRoundAt = millis() + 500;
+}
+
+// Remember the network we just joined so that it is tried first next time.
+static void wifiRememberCurrent() {
+  if (wifiProfileCaptured)
+    return;
+  const String ssid = WiFi.SSID();
+  if (!ssid.length())
+    return;
+#if defined(ESP32)
+  netProfilesRemember(ssid.c_str(), WiFi.psk().c_str()); // ESP32 returns a String
+#else
+  netProfilesRemember(ssid.c_str(), WiFi.psk().c_str()); // ESP8266 3.x also returns a String
+#endif
+  wifiProfileCaptured = true;
+}
+
+/**
+ * @brief Non blocking reconnection state machine.
+ *
+ * Never opens a portal and never reboots the gateway: the credentials are tried again and
+ * again with an exponential backoff, rotating between the remembered networks. The only
+ * restarts are a WiFi stack soft reset (no chip reboot) every OMG_WIFI_SOFT_RESET_MS and,
+ * as a last resort, OMG_WIFI_REBOOT_AFTER_MS of continuous failure.
+ *
+ * @return true when the station is connected
+ */
+bool wifiKeepAlive() {
+  const uint32_t now = millis();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiRememberCurrent();
+    if (wifiOfflineSince) {
+      lastOfflineSeconds = (now - wifiOfflineSince) / 1000;
+      lastOfflineAttempts = wifiOfflineAttempts;
+      lastOfflineCause = wifiOfflineCause;
+      pendingOfflineStats = true;
+      THEENGS_LOG_NOTICE(F("[WiFi] back online after %lu s, %lu attempts, last cause: %s" CR),
+                         lastOfflineSeconds, lastOfflineAttempts, wifiCauseName(lastOfflineCause));
+      wifiOfflineSince = 0;
+      wifiOfflineAttempts = 0;
+      wifiOfflineCause = WIFI_CAUSE_NONE;
+    }
+    wifiAttemptActive = false;
+    wifiAttemptsThisRound = 0;
+    wifiBackoffMs = OMG_WIFI_RETRY_MIN_MS;
+    wifiNextRoundAt = 0;
+    return true;
+  }
+
+  if (!wifiOfflineSince) {
+    wifiOfflineSince = now ? now : 1;
+    wifiLastSoftReset = wifiOfflineSince;
+    wifiProfileCaptured = false;
+    THEENGS_LOG_WARNING(F("[WiFi] network lost, retrying silently (no portal, no reboot)" CR));
+  }
+
+#if OMG_WIFI_REBOOT_AFTER_MS > 0
+  if ((now - wifiOfflineSince) > OMG_WIFI_REBOOT_AFTER_MS) {
+    THEENGS_LOG_WARNING(F("[WiFi] offline for more than %lu h, watchdog reboot" CR),
+                        (unsigned long)(OMG_WIFI_REBOOT_AFTER_MS / 3600000UL));
+    ESPRestart(11);
+  }
+#endif
+
+  if ((now - wifiLastSoftReset) > OMG_WIFI_SOFT_RESET_MS) {
+    wifiSoftReset();
+    return false;
+  }
+
+  if (wifiAttemptActive) {
+    if ((now - wifiAttemptStartedAt) < OMG_WIFI_ATTEMPT_MS)
+      return false;
+    wifiClassifyFailure();
+    wifiAttemptActive = false;
+    wifiAttemptsThisRound++;
+    THEENGS_LOG_NOTICE(F("[WiFi] attempt ended without connection (%s)" CR), wifiCauseName(wifiOfflineCause));
+    if (wifiAttemptsThisRound < (uint8_t)max(1, netProfilesCount())) {
+      wifiStartAttempt(); // try the next remembered network right away
+      return false;
+    }
+    wifiAttemptsThisRound = 0;
+    wifiNextRoundAt = now + wifiBackoffMs + (uint32_t)random((long)(wifiBackoffMs / 4 + 1));
+    wifiBackoffMs = min(wifiBackoffMs * 2, (uint32_t)OMG_WIFI_RETRY_MAX_MS);
+    return false;
+  }
+
+  if (!wifiNextRoundAt || (int32_t)(now - wifiNextRoundAt) >= 0) {
+    wifiNextRoundAt = 0;
+    wifiStartAttempt();
+  }
+  return false;
+}
+
+/**
+ * @brief Blocking but bounded connection attempt used during setup only.
+ *
+ * @param budgetMs time given to reach the network before the caller decides what to do
+ * @return true when connected
+ */
+bool wifiConnectAtBoot(uint32_t budgetMs) {
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiRememberCurrent();
+    return true;
+  }
+
+  const uint32_t deadline = millis() + budgetMs;
+  wifiAttemptsThisRound = 0;
+  wifiStartAttempt();
+
+  while ((int32_t)(millis() - deadline) < 0) {
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiAttemptActive = false;
+      wifiOfflineSince = 0;
+      wifiBackoffMs = OMG_WIFI_RETRY_MIN_MS;
+      wifiRememberCurrent();
+      THEENGS_LOG_NOTICE(F("[WiFi] connected at boot" CR));
+      return true;
+    }
+    if (wifiAttemptActive && (millis() - wifiAttemptStartedAt) > OMG_WIFI_ATTEMPT_MS) {
+      wifiClassifyFailure();
+      wifiAttemptActive = false;
+      wifiAttemptsThisRound++;
+      if (wifiAttemptsThisRound < (uint8_t)max(1, netProfilesCount())) {
+        wifiStartAttempt();
+      }
+    }
+    delay(50);
+  }
+  wifiAttemptActive = false;
+  return WiFi.status() == WL_CONNECTED;
+}
+
+/**
+ * @brief Publish the offline statistics gathered during the last outage.
+ */
+void publishPendingOfflineStats() {
+  if (!pendingOfflineStats)
+    return;
+  pendingOfflineStats = false;
+
+  StaticJsonDocument<JSON_MSG_BUFFER> jsonBuffer;
+  JsonObject data = jsonBuffer.to<JsonObject>();
+  data["offline_duration"] = lastOfflineSeconds;
+  data["offline_attempts"] = lastOfflineAttempts;
+  data["offline_cause"] = wifiCauseName(lastOfflineCause);
+  data["origin"] = subjectSYStoMQTT;
+  enqueueJsonObject(jsonBuffer);
+  THEENGS_LOG_NOTICE(F("[WiFi] offline stats published: %lu s, %s" CR), lastOfflineSeconds, wifiCauseName(lastOfflineCause));
+}
+
+#if OMG_RESET_BUTTONS
+/**
+ * @brief Read the two reset buttons during the boot window only.
+ *
+ * A button has to stay low for ResetHoldMs to be taken into account, which filters out the
+ * glitches caused by the power supply ramping up. Holding both gives the factory reset.
+ *
+ * @return 0 = no request, 1 = network reset, 2 = factory reset
+ */
+uint8_t checkResetButtonsAtBoot() {
+  const uint8_t pins[2] = {RESET_BTN_GPIO, RESET_BTN_GPIO_2};
+  uint32_t lowSince[2] = {0, 0};
+
+  for (uint8_t i = 0; i < 2; i++)
+    pinMode(pins[i], INPUT_PULLUP);
+  delay(300); // let the supply settle before the first readings
+
+  const uint32_t start = millis();
+  bool anyPressed = false;
+  while ((millis() - start) < ResetBootWindowMs) {
+    for (uint8_t i = 0; i < 2; i++) {
+      if (digitalRead(pins[i]) == LOW) {
+        anyPressed = true;
+        if (!lowSince[i])
+          lowSince[i] = millis() ? millis() : 1;
+      } else {
+        lowSince[i] = 0;
+      }
+    }
+    // Nobody is holding anything: do not delay the boot for the whole window.
+    if (!anyPressed && (millis() - start) > ResetQuietExitMs)
+      return 0;
+    const bool first = lowSince[0] && ((millis() - lowSince[0]) >= ResetHoldMs);
+    const bool second = lowSince[1] && ((millis() - lowSince[1]) >= ResetHoldMs);
+    if (first && second) {
+      THEENGS_LOG_WARNING(F("Both reset buttons held" CR));
+      return 2;
+    }
+    // One button down: wait a short grace period in case the second one joins in,
+    // so that pressing both does not degrade into a network-only reset.
+    if (first || second) {
+      const uint32_t held = first ? (millis() - lowSince[0]) : (millis() - lowSince[1]);
+      if (held >= (ResetHoldMs + 500)) {
+        THEENGS_LOG_WARNING(F("Reset button held" CR));
+        return 1;
+      }
+    }
+    delay(20);
+  }
+  return 0;
+}
+#endif
 
 void setOTA() {
   // Port defaults to 8266
@@ -1839,6 +2206,8 @@ void setupTLS(int index) {
   7 - Parameters changed
   8 - not enough memory to pursue
   9 - SELFTEST end
+  10 - Network reset requested by button
+  11 - WiFi watchdog (offline for too long)
 */
 void ESPRestart(byte reason) {
 #ifdef SecondaryModule
@@ -1938,61 +2307,16 @@ void saveConfigCallback() {
 
 #  ifdef TRIGGER_GPIO
 /**
- * Identify a long button press to trigger a reset or a failsafe mode
-* */
-void blockingWaitForReset() {
-  if (digitalRead(TRIGGER_GPIO) == LOW) {
-    delay(50);
-    if (digitalRead(TRIGGER_GPIO) == LOW) {
-      THEENGS_LOG_TRACE(F("Trigger button Pressed" CR));
-      delay(3000); // reset delay hold
-      if (digitalRead(TRIGGER_GPIO) == LOW) {
-        THEENGS_LOG_NOTICE(F("Button Held" CR));
-// Switching off the relay during reset or failsafe operations
-#    ifdef ZactuatorONOFF
-        extern void ActuatorTrigger();
-        uint8_t level = digitalRead(ACTUATOR_ONOFF_GPIO);
-        if (level == ACTUATOR_ON) {
-          ActuatorTrigger();
-        }
-#    endif
-        gatewayState = GatewayState::WAITING_ONBOARDING;
-        // Checking if the flash has already been erased to identify if we erase it or go into failsafe mode
-        // going to failsafe mode is done by doing a long button press from a state where the flash has already been erased
-        if (SPIFFS.begin()) {
-          THEENGS_LOG_TRACE(F("mounted file system" CR));
-          if (SPIFFS.exists("/config.json")) {
-            THEENGS_LOG_NOTICE(F("Erasing ESP Config, restarting" CR));
-            eraseConfig();
-          }
-        }
-        delay(30000);
-        if (digitalRead(TRIGGER_GPIO) == LOW) {
-          THEENGS_LOG_NOTICE(F("Going into failsafe mode without peripherals" CR));
-          // Failsafe mode enable to connect to Wifi or change the firmware without the peripherals setup
-          failSafeMode = true;
-          setupWiFiManager();
-        }
-      }
-    }
-  }
-}
-
-/**
- * Check if button is pressed so as to reset the credentials and parameters stored into the flash
-* */
+ * Check if the button is used as a regular input.
+ *
+ * The reset is no longer handled here: it is done once at boot by checkResetButtonsAtBoot(),
+ * before the network is started. A runtime long press used to erase the whole configuration,
+ * which was far too easy to trigger by accident on a floating or noisy pin.
+ */
 void checkButton() {
-  unsigned long timeFromStart = millis();
-  // Identify if the reset button is pushed at start
-  if (timeFromStart < TimeToResetAtStart) {
-    blockingWaitForReset();
-  } else { // When we are not at start we either check the button as a regular input (ZsensorGPIOInput used) or for a reset
 #    if defined(INPUT_GPIO) && defined(ZsensorGPIOInput) && INPUT_GPIO == TRIGGER_GPIO
-    MeasureGPIOInput();
-#    else
-    blockingWaitForReset();
+  MeasureGPIOInput();
 #    endif
-  }
 }
 #  else
 void checkButton() {}
@@ -2361,26 +2685,33 @@ void setupWiFiManager() {
   //set minimum quality of signal so it ignores AP's under that quality
   wifiManager.setMinimumSignalQuality(MinimumWifiSignalQuality);
 
-  if (SPIFFS.begin()) {
-    THEENGS_LOG_TRACE(F("mounted file system" CR));
-    // Check if the config file exists and prevent the portal from showing if yes
-    // Showing the portal if the config file exist would enable access to the configuration data and to the ESP update page
-    // This is a security risk if an attacker has access to the gateway password
-    // Only suppress the portal when we still have saved WiFi credentials. If the
-    // credentials were lost (e.g. NVS erased) while config.json remains, keeping
-    // the portal disabled makes the gateway impossible to re-onboard and it
-    // reboot-loops (autoConnect fails immediately -> ESPRestart, forever).
-    if (SPIFFS.exists("/config.json") && WiFi.SSID().length() > 0) {
-      wifiManager.setEnableConfigPortal(false);
-    }
-  }
+  // The config portal is only opened when there is no credential at all, or when it was
+  // explicitly requested by the reset button (which erases the credentials first).
+  // A gateway that simply lost its access point must never turn into a hotspot: it keeps
+  // retrying in the background instead (see wifiKeepAlive).
+#  ifndef ESP32_ETHERNET
+  // The station has to be initialised before WiFi.SSID() can report the credentials
+  // stored in NVS, otherwise a configured gateway looks like a blank one.
+  WiFi.mode(WIFI_STA);
+  delay(10);
+#  endif
+  const bool hasCredentials = (WiFi.SSID().length() > 0) || (netProfilesCount() > 0);
+  wifiManager.setEnableConfigPortal(!hasCredentials);
+  THEENGS_LOG_NOTICE(F("Config portal: %s (%d remembered network(s))" CR),
+                     hasCredentials ? "disabled, credentials present" : "enabled for onboarding",
+                     netProfilesCount());
 
 #  ifdef ESP32_ETHERNET
   wifiManager.setBreakAfterConfig(true); // If ethernet is used, we don't want to block the connection by keeping the portal up
 #  endif
 
-  if (!SYSConfig.offline && !wifi_reconnect_bypass()) // if we didn't connect with saved credential we start Wifimanager web portal
+  if (!SYSConfig.offline && (!hasCredentials || !wifiConnectAtBoot(WiFi_TimeOut * 1000))) // if we didn't connect with saved credential we start Wifimanager web portal
   {
+    if (hasCredentials) {
+      // Keep the gateway quiet and let the main loop retry: no portal, no reboot loop.
+      THEENGS_LOG_WARNING(F("Network not reachable at boot, retrying in background" CR));
+      return;
+    }
     THEENGS_LOG_NOTICE(F("Connect your phone to WIFI AP: %s with PWD: %s" CR), WifiManager_ssid, ota_pass);
     gatewayState = GatewayState::ONBOARDING;
     //fetches ssid and pass and tries to connect
@@ -2624,6 +2955,9 @@ void loop() {
 #ifdef ESP8266
   updateAndHandleLEDsTask(); // With ESP8266 we need to update the LEDs in the loop
 #endif
+#if defined(ESP8266) && defined(ZWEBUI8266)
+  loopWebServer8266();
+#endif
   if (!SYSConfig.offline) { // Online mode
     if (mqttSetupPending) {
       setupMQTT();
@@ -2684,19 +3018,17 @@ void loop() {
 #endif
     }
   } else if (!SYSConfig.offline && !SYSConfig.serial) { // disconnected from network
-    THEENGS_LOG_WARNING(F("Network disconnected" CR));
-    gatewayState = GatewayState::NTWK_DISCONNECTED;
-    if (!wifi_reconnect_bypass()) {
-      failure_number_ntwk++;
-      THEENGS_LOG_WARNING(F("failure_number_ntwk: %d" CR), failure_number_ntwk);
-      // Self-heal from a wedged WiFi stack: if reconnection keeps failing, restart the ESP.
-      // Disabled on environments where an unexpected reboot is undesirable (e.g. a smart plug).
-      if (WifiReconnectWatchDog && failure_number_ntwk > maxRetryWatchDog) {
-        ESPRestart(2);
-      }
-      sleep();
-    } else {
+    if (gatewayState != GatewayState::NTWK_DISCONNECTED) {
+      THEENGS_LOG_WARNING(F("Network disconnected" CR));
+      gatewayState = GatewayState::NTWK_DISCONNECTED;
+    }
+    // Retry forever, rotating between the remembered access points. No restart, no portal:
+    // the only exceptions are the WiFi stack soft reset and the offline watchdog, both
+    // handled inside wifiKeepAlive().
+    if (wifiKeepAlive()) {
       gatewayState = GatewayState::NTWK_CONNECTED;
+    } else {
+      sleep();
     }
   }
 
@@ -3868,3 +4200,50 @@ void XtoSYS(const char* topicOri, JsonObject& SYSdata) { // json object decoding
     }
   }
 }
+
+#if defined(ESP8266) && defined(ZWEBUI8266)
+// 供 webServer8266 使用的配置读写接口。
+// 只开放 MQTT 连接参数与主题前缀，WiFi 与引脚类配置不在这里改（改错会失联）。
+bool webGetConfig(String& out) {
+  StaticJsonDocument<640> doc;
+#  if !MQTT_BROKER_MODE
+  auto& p = cnt_parameters_array[cnt_index];
+  doc["mqtt_server"] = p.mqtt_server;
+  doc["mqtt_port"] = p.mqtt_port;
+  doc["mqtt_user"] = p.mqtt_user;
+  doc["mqtt_pass_set"] = (strlen(p.mqtt_pass) > 0);
+#  endif
+  doc["mqtt_topic"] = mqtt_topic;
+  doc["gateway_name"] = gateway_name;
+  serializeJson(doc, out);
+  return true;
+}
+
+bool webSetConfig(const String& in) {
+  StaticJsonDocument<768> doc;
+  if (deserializeJson(doc, in)) {
+    THEENGS_LOG_WARNING(F("[WEB] config json parse error" CR));
+    return false;
+  }
+#  if !MQTT_BROKER_MODE
+  auto& p = cnt_parameters_array[cnt_index];
+  if (doc.containsKey("mqtt_server"))
+    loadStrField("mqtt_server", p.mqtt_server, sizeof(p.mqtt_server), doc["mqtt_server"]);
+  if (doc.containsKey("mqtt_port"))
+    loadStrField("mqtt_port", p.mqtt_port, sizeof(p.mqtt_port), doc["mqtt_port"]);
+  if (doc.containsKey("mqtt_user"))
+    loadStrField("mqtt_user", p.mqtt_user, sizeof(p.mqtt_user), doc["mqtt_user"]);
+  if (doc.containsKey("mqtt_pass"))
+    loadStrField("mqtt_pass", p.mqtt_pass, sizeof(p.mqtt_pass), doc["mqtt_pass"]);
+#  endif
+  if (doc.containsKey("mqtt_topic"))
+    loadStrField("mqtt_topic", mqtt_topic, sizeof(mqtt_topic), doc["mqtt_topic"]);
+  if (doc.containsKey("gateway_name"))
+    loadStrField("gateway_name", gateway_name, sizeof(gateway_name), doc["gateway_name"]);
+
+  saveConfig();
+  mqttSetupPending = true; // 让 loop 里用新参数重连
+  THEENGS_LOG_NOTICE(F("[WEB] config updated, reconnecting MQTT" CR));
+  return true;
+}
+#endif

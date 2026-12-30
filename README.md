@@ -27,6 +27,7 @@
 | `/` | 状态页：IP、MAC、SSID、RSSI、运行时长、剩余内存、RF 中断/解码计数 |
 | `/config` | 配置页：MQTT 连接参数、主题前缀、网关名 |
 | `/api/status` | 上述状态数据的 JSON 接口 |
+| `/api/sys` | 完整系统状态 JSON（与 `SYStoMQTT` 相同内容），调试用 |
 | `/api/config` | 配置的读取（GET）与写入（POST），写入后存 flash |
 | `/rf/send?v=&p=&pl=&b=` | 网页直接发一个 433 码，调试用 |
 | `/update` | 网页 OTA 升级 |
@@ -45,7 +46,16 @@
 - **修复接收被永久关闭**：原代码发送前 `disableReceive()`，而重新开启接收的语句被包在 CC1101 专用分支里，普通 rc-switch 板发过一次码后就再也收不到。已改为无条件恢复。
 - **统一回执格式**：JSON 命令与纯字符串命令的回执都发成 `{"value":N}`，Home Assistant 一个 `value_template` 就能通吃两种格式。
 
-### 4. 凭据不再入库
+### 4. MQTT 自描述与状态增强（v1.2.0）
+
+- **`.../info`（retained）**：上线公告，含设备名、MAC、IP、固件版本、主题前缀、help 主题地址。
+- **`.../help`（retained）**：机器可读的帮助，列出每个主题的用途、方向和发码示例。调用端订阅 `.../help` 即可拿到，不用翻文档。
+- **`.../commands/help`**：发送任意内容，立即重新发布一次 `.../help`。
+- **`.../commands/status`**：发送任意内容，立即上报一次 `.../SYStoMQTT`。
+- **`.../error`**：命令无效时返回 `{"err":"bad_json"|"bad_value","topic":...,"hint":...}`。
+- `SYStoMQTT` 新增 `heapmax`、`heapfrag`、`reset`、`mqttconn`、`rfIsr`、`rfDecoded` 等诊断字段。
+
+### 5. 凭据不再入库
 
 broker 的地址、账号、密码不写在 `environments.ini`，也不进版本库。改为：
 
@@ -109,9 +119,15 @@ curl -F "update=@firmware.bin" http://<板子IP>/update
 |---|---|---|
 | `.../433toMQTT` | 上行 | 收到的码，以及发射成功的回执，格式 `{"value":N}` |
 | `.../commands/MQTTto433` | 下行 | 发射命令，payload `{"value":N}` |
-| `.../SYStoMQTT` | 上行 | 系统信息 |
+| `.../SYStoMQTT` | 上行 | 系统状态（每 120 秒一次，或收到 `commands/status` 时立即上报） |
 | `.../LWT` | 上行 | 在线状态 `online` / `offline` |
+| `.../info` | 上行 retained | 上线公告：设备名、MAC、IP、固件版本、前缀、help 地址 |
+| `.../help` | 上行 retained | 机器可读的主题说明与发码示例 |
+| `.../error` | 上行 | 命令无效时的错误回执 |
+| `.../commands/MQTTto433` | 下行 | 发射命令，payload `{"value":N}` |
 | `.../commands/MQTTtoSYS/config` | 下行 | 下发配置（JSON） |
+| `.../commands/status` | 下行 | 立即上报一次 `SYStoMQTT`（payload 任意） |
+| `.../commands/help` | 下行 | 立即重新发布一次 `help`（payload 任意） |
 
 发射命令示例：
 
@@ -121,6 +137,14 @@ mosquitto_pub -h <broker> -u <user> -P <pass> \
 ```
 
 > 回执代表"这条码已经发出去了"，不代表开关真的动作了。433 单向通信无法确认对端状态。
+
+新设备或调用端不知道怎么用时，直接读 `.../help`（retained，订阅即得）：
+
+```json
+{"schema":1,"device":"34945461B084","firmware":"v1.2.0","prefix":"omg/34945461B084/","topics":{...},"errors":["bad_json","bad_value"],"notes":[...]}
+```
+
+命令写错时会收到 `.../error`，例如 `{"err":"bad_json","topic":"/commands/MQTTto433","hint":"payload must be JSON like {\"value\":12148132}"}`；正常发码时不会发错误消息。
 
 ## 七、Home Assistant 接入示例
 

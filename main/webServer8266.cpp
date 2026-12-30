@@ -82,6 +82,14 @@ static void handleRoot() {
   httpServer.send_P(200, "text/html; charset=utf-8", PAGE_INDEX);
 }
 
+String stateMeasures();
+
+static void handleSys() {
+  String out = stateMeasures();
+  httpServer.sendHeader("Connection", "close");
+  httpServer.send(200, "application/json", out);
+}
+
 static void handleStatus() {
   char buf[320];
   snprintf(buf, sizeof(buf),
@@ -227,6 +235,7 @@ static void handleUpdateDone() {
 void setupWebServer8266() {
   httpServer.on("/", handleRoot);
   httpServer.on("/api/status", handleStatus);
+  httpServer.on("/api/sys", handleSys);
   httpServer.on("/api/config", HTTP_GET, handleConfigGet);
   httpServer.on("/api/config", HTTP_POST, handleConfigPost);
   httpServer.on("/config", handleConfigPage);

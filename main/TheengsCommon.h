@@ -92,6 +92,7 @@ extern unsigned long uptime();
 extern bool cmpToMainTopic(const char*, const char*);
 extern bool pub(const char*, const char*, bool);
 extern bool pub(const char*, const char*);
+extern void reportCommandError(const char* subject, const char* code, const char* hint);
 
 // Float-specific overload to log with the correct format specifier.
 inline void Config_update(JsonObject& data, const char* key, float& var) {

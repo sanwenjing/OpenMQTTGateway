@@ -349,6 +349,9 @@ bool wifiKeepAlive();
 bool wifiConnectAtBoot(uint32_t budgetMs);
 uint8_t checkResetButtonsAtBoot();
 void publishPendingOfflineStats();
+void publishHelp();
+void publishGatewayInfo();
+void reportCommandError(const char* subject, const char* code, const char* hint);
 
 char ota_pass[parameters_size] = gw_password;
 #ifdef USE_MAC_AS_GATEWAY_NAME
@@ -360,6 +363,7 @@ char ota_hostname[MAC_NAME_MAX_LEN];
 #endif
 int failure_number_ntwk = 0; // number of failure connecting to network
 int failure_number_mqtt = 0; // number of failure connecting to MQTT
+static uint32_t mqtt_connect_count = 0; // successful MQTT connects since boot
 
 static unsigned long last_ota_activity_millis = 0;
 // Global struct to store live SYS configuration data
@@ -368,6 +372,8 @@ SYSConfig_s SYSConfig;
 bool failSafeMode = false;
 bool ProcessLock = true; // Process lock when we want to use a critical function like OTA for example
 bool mqttSetupPending = true;
+static volatile bool mqttCmdHelpPending = false;
+static volatile bool mqttCmdStatusPending = false;
 static int cnt_index = CNT_DEFAULT_INDEX;
 
 #ifdef ESP32
@@ -554,6 +560,24 @@ bool enqueueJsonObject(const StaticJsonDocument<JSON_MSG_BUFFER>& jsonDoc, int t
 // Semaphore check before enqueueing a document with default timeout QueueSemaphoreTimeOutLoop
 bool enqueueJsonObject(const StaticJsonDocument<JSON_MSG_BUFFER>& jsonDoc) {
   return enqueueJsonObject(jsonDoc, QueueSemaphoreTimeOutLoop);
+}
+
+bool enqueueJsonDoc(const DynamicJsonDocument& jsonDoc) {
+  receivedMessages++;
+  if (jsonDoc.size() == 0) {
+    THEENGS_LOG_ERROR(F("Empty JSON, skipping" CR));
+    gatewayState = GatewayState::ERROR;
+    return true;
+  }
+  if (queueLength >= QueueSize) {
+    THEENGS_LOG_WARNING(F("%d Doc(s) in queue, doc blocked" CR), queueLength);
+    blockedMessages++;
+    return false;
+  }
+  std::string jsonString;
+  serializeJson(jsonDoc, jsonString);
+  jsonQueue.push(jsonString);
+  return true;
 }
 
 #ifdef ESP32
@@ -877,6 +901,43 @@ bool pubMQTT(String topic, unsigned long payload) {
   return pubMQTT(topic.c_str(), payload);
 }
 
+// ---- 自描述：help / info / error ---------------------------------------
+// help 模板放在 PROGMEM，避免占用 RAM；发布时替换 {gw}/{version}/{prefix}。
+static const char HELP_TEMPLATE[] PROGMEM = R"json({"schema":1,"device":"{gw}","firmware":"{version}","prefix":"{prefix}","topics":{"433toMQTT":"up: 收到的433码/发射回执 {\"value\":N}","commands/MQTTto433":"down: 发射433码 {\"value\":N}, 可选 protocol/delay/length/repeat","commands/status":"down: 立即上报 SYStoMQTT (任意内容)","commands/help":"down: 重新发布本帮助 (任意内容)","commands/MQTTtoSYS/config":"down: 运行时修改配置 (JSON)","SYStoMQTT":"up: 设备状态 (周期/按需)","LWT":"up: online/offline","info":"up retained: 上线公告 ip/mac/firmware","help":"up retained: 本帮助","error":"up: 命令无效时 {\"err\":...,\"hint\":...}"},"errors":["bad_json","bad_value"],"notes":["回执表示码已发出,不代表开关动作","发码示例: {\"value\":12148132}"]})json";
+
+void publishHelp() {
+  String prefix = String(mqtt_topic) + gateway_name + "/";
+  String help = FPSTR(HELP_TEMPLATE);
+  help.replace("{gw}", gateway_name);
+  help.replace("{version}", OMG_VERSION);
+  help.replace("{prefix}", prefix);
+  pub("/help", help.c_str(), true);
+}
+
+void publishGatewayInfo() {
+  StaticJsonDocument<256> doc;
+  String prefix = String(mqtt_topic) + gateway_name + "/";
+  doc["device"] = gateway_name;
+  doc["mac"] = WiFi.macAddress();
+  doc["ip"] = WiFi.localIP().toString();
+  doc["firmware"] = OMG_VERSION;
+  doc["prefix"] = prefix;
+  doc["help"] = prefix + "help";
+  String out;
+  serializeJson(doc, out);
+  pub("/info", out.c_str(), true);
+}
+
+void reportCommandError(const char* subject, const char* code, const char* hint) {
+  StaticJsonDocument<256> doc;
+  doc["err"] = code;
+  doc["topic"] = subject;
+  doc["hint"] = hint;
+  String out;
+  serializeJson(doc, out);
+  pub("/error", out.c_str(), false);
+}
+
 void delayWithOTA(long waitMillis) {
   long waitStep = 100;
   for (long waitedMillis = 0; waitedMillis < waitMillis; waitedMillis += waitStep) {
@@ -1138,6 +1199,10 @@ void setupMQTT() {
     failure_number_mqtt = 0;
     // Once connected, publish an announcement...
     pub(will_Topic, Gateway_AnnouncementMsg, will_Retain);
+    mqtt_connect_count++;
+    // 自描述：上线公告与帮助都带 retain，调用端随时订阅都能立刻拿到
+    publishGatewayInfo();
+    publishHelp();
     // Report how long the gateway was offline, and why, on the first publication after the outage
     publishPendingOfflineStats();
 
@@ -3046,6 +3111,14 @@ void loop() {
     mqtt->loop();
     if (mqtt->connected()) { // MQTT client is still connected
       failure_number_ntwk = 0;
+      if (mqttCmdHelpPending) {
+        mqttCmdHelpPending = false;
+        publishHelp();
+      }
+      if (mqttCmdStatusPending) {
+        mqttCmdStatusPending = false;
+        stateMeasures();
+      }
 
 #ifdef ZmqttDiscovery
       // Deactivate autodiscovery after DiscoveryAutoOffTimer.
@@ -3303,7 +3376,7 @@ void eraseConfig() {
 }
 
 String stateMeasures() {
-  StaticJsonDocument<JSON_MSG_BUFFER> SYSdata;
+  DynamicJsonDocument SYSdata(1024);
 
   SYSdata["uptime"] = uptime();
 
@@ -3332,6 +3405,22 @@ String stateMeasures() {
   }
 #endif
   SYSdata["freemem"] = freeMem;
+#if defined(ESP8266)
+  SYSdata["heapmax"] = ESP.getMaxFreeBlockSize();
+  SYSdata["heapfrag"] = ESP.getHeapFragmentation();
+  SYSdata["reset"] = ESP.getResetReason();
+#elif defined(ESP32)
+  SYSdata["reset"] = (int)esp_reset_reason();
+#endif
+  SYSdata["mqttconn"] = mqtt_connect_count;
+#ifdef ZgatewayRF
+  {
+    extern volatile unsigned long g_rcIsrCount;
+    extern volatile unsigned long g_rcDecodeCount;
+    SYSdata["rfIsr"] = (unsigned long)g_rcIsrCount;
+    SYSdata["rfDecoded"] = (unsigned long)g_rcDecodeCount;
+  }
+#endif
 #if !MQTT_BROKER_MODE
   SYSdata["mqttp"] = cnt_parameters_array[cnt_index].mqtt_port;
   SYSdata["mqtts"] = cnt_parameters_array[cnt_index].isConnectionSecure;
@@ -3390,7 +3479,7 @@ String stateMeasures() {
   SYSdata["modules"] = modules;
 
   SYSdata["origin"] = subjectSYStoMQTT;
-  enqueueJsonObject(SYSdata);
+  enqueueJsonDoc(SYSdata);
 
   char jsonChar[100];
   serializeJson(modules, jsonChar, 99);
@@ -3465,12 +3554,33 @@ bool isAduplicateSignal(uint64_t value) {
 #endif
 
 void receivingDATA(const char* topicOri, const char* datacallback) {
+  // PicoMQTT 对 commands/# 只派发第一个匹配的订阅，所以按需自描述命令在这里拦截
+  if (topicOri != nullptr) {
+    String t = topicOri;
+    String base = String(mqtt_topic) + String(gateway_name);
+    if (t == base + "/commands/help") {
+      THEENGS_LOG_NOTICE(F("[HELP] requested on %s" CR), topicOri);
+      mqttCmdHelpPending = true; // 在 loop() 里发布，避免在 PicoMQTT 回调中重入
+      return;
+    }
+    if (t == base + "/commands/status") {
+      THEENGS_LOG_NOTICE(F("[SYS] status requested on %s" CR), topicOri);
+      mqttCmdStatusPending = true;
+      return;
+    }
+  }
   std::string strTopicOri = topicOri;
   StaticJsonDocument<JSON_MSG_BUFFER_MAX> jsonBuffer;
   JsonObject jsondata = jsonBuffer.to<JsonObject>();
   DeserializationError error = deserializeJson(jsonBuffer, datacallback);
   if (error || jsondata.isNull()) {
     THEENGS_LOG_ERROR(F("deserialize MQTT data failed: %s" CR), error.c_str());
+#ifdef ZgatewayRF
+    // 发码命令格式不对时回一条 error，别让调用端摸黑
+    if (topicOri != nullptr && String(topicOri).endsWith(subjectMQTTtoRF)) {
+      reportCommandError(subjectMQTTtoRF, "bad_json", "payload must be JSON like {\"value\":12148132}");
+    }
+#endif
     gatewayState = GatewayState::ERROR;
     return;
   }

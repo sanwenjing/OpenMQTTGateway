@@ -101,7 +101,9 @@ curl -F "update=@firmware.bin" http://<板子IP>/update
 
 ## 六、MQTT 主题
 
-默认前缀 `rf8266/ESP8266RF`，可在配置页或 MQTT 命令中修改。
+默认前缀 `omg/`。网关名不用手动起：固件启动时自动取芯片 MAC 的完整 12 位（去掉冒号、转大写）作为网关名，所以每块板子刷同一份固件也会得到不同主题。例如 MAC 为 `34:94:54:61:B0:84`，网关名就是 `34945461B084`，主题前缀为 `omg/34945461B084`。
+
+网关名和前缀都可以在配置页或 MQTT 命令中修改（网关名留空或填 `auto` 表示恢复按 MAC 自动生成）。下面用 `<网关名>` 指代，例如 `34945461B084`。
 
 | 主题 | 方向 | 说明 |
 |---|---|---|
@@ -115,7 +117,7 @@ curl -F "update=@firmware.bin" http://<板子IP>/update
 
 ```bash
 mosquitto_pub -h <broker> -u <user> -P <pass> \
-  -t rf8266/ESP8266RF/commands/MQTTto433 -m '{"value":12148132}'
+  -t omg/34945461B084/commands/MQTTto433 -m '{"value":12148132}'
 ```
 
 > 回执代表"这条码已经发出去了"，不代表开关真的动作了。433 单向通信无法确认对端状态。
@@ -128,8 +130,8 @@ mosquitto_pub -h <broker> -u <user> -P <pass> \
 mqtt:
   - switch:
       name: "客厅灯"
-      state_topic: "rf8266/ESP8266RF/433toMQTT"
-      command_topic: "rf8266/ESP8266RF/commands/MQTTto433"
+      state_topic: "omg/34945461B084/433toMQTT"
+      command_topic: "omg/34945461B084/commands/MQTTto433"
       value_template: >-
         {% if value_json.value == 12148132 %}on
         {% elif value_json.value == 12148136 %}off
@@ -149,8 +151,8 @@ mqtt:
   - cover:
       name: "客厅窗"
       device_class: curtain
-      state_topic: "rf8266/ESP8266RF/433toMQTT"
-      command_topic: "rf8266/ESP8266RF/commands/MQTTto433"
+      state_topic: "omg/34945461B084/433toMQTT"
+      command_topic: "omg/34945461B084/commands/MQTTto433"
       value_template: >-
         {% if value_json.value == 9662372 %}open
         {% elif value_json.value == 9662369 %}closed

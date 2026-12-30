@@ -330,6 +330,8 @@ void receivingDATA(const char* topicOri, const char* datacallback);
 void updateAndHandleLEDsTask(void* pvParameters);
 void updateAndHandleLEDsTask();
 bool loadConfigFromFlash();
+static void setGatewayNameFromMac();
+static bool isPlaceholderGatewayName(const char* name);
 void setupWiFiManager();
 void setOTA();
 void setupCommonRF();
@@ -1561,10 +1563,16 @@ void setup() {
   extern void setupWiFiFromBuild();
   setupWiFiFromBuild();
 #else
+  // 网关名未固定（编译默认空）时，先用 MAC 生成，保证下面 setHostname 拿到唯一名字
+  if (gateway_name[0] == '\0') {
+    setGatewayNameFromMac();
+  }
   WiFi.setHostname(gateway_name);
   WiFi.mode(WIFI_STA);
   if (loadConfigFromFlash()) { // Config present
     THEENGS_LOG_NOTICE(F("Config loaded from flash" CR));
+    // 配置里若存的是自定义网关名，这里刷新一次主机名；若是占位值，loadConfigFromFlash 已换成 MAC 名
+    WiFi.setHostname(gateway_name);
 #  ifdef ESP32_ETHERNET
     setup_ethernet_esp32();
 #  endif
@@ -2435,6 +2443,23 @@ static void loadStrField(const char* name, char* dst, size_t dstSize, const char
   strcpy(dst, src);
 }
 
+// 用芯片 MAC 生成每块板唯一的网关名：完整 12 位、去掉冒号、转大写（如 34945461B084）。
+// 同一份固件刷到不同板上会自动得到不同的 MQTT 主题前缀，无需手动起名。
+static void setGatewayNameFromMac() {
+  String mac = WiFi.macAddress();
+  mac.replace(":", "");
+  mac.toUpperCase();
+  if (mac.length() == 0 || mac.length() >= sizeof(gateway_name)) {
+    return;
+  }
+  strcpy(gateway_name, mac.c_str());
+}
+
+// 网关名是否为“没自定义过”的占位值：空、编译期默认值，或旧固件存进 flash 的 ESP8266RF。
+static bool isPlaceholderGatewayName(const char* name) {
+  return name == nullptr || name[0] == '\0' || strcmp(name, "OpenMQTTGateway") == 0 || strcmp(name, "ESP8266RF") == 0;
+}
+
 bool loadConfigFromFlash() {
   THEENGS_LOG_TRACE(F("mounting FS..." CR));
   bool result = false;
@@ -2599,6 +2624,18 @@ bool loadConfigFromFlash() {
     sprintf(ota_pass, "%.2s%.2s%.2s%.2s",
             s.c_str() + 6, s.c_str() + 9, s.c_str() + 12, s.c_str() + 15);
 #  endif
+  }
+
+  // 如果 flash 里没有自定义网关名（全新板、空值、旧默认值），按芯片 MAC 自动生成唯一名字
+  if (isPlaceholderGatewayName(gateway_name)) {
+    setGatewayNameFromMac();
+    THEENGS_LOG_NOTICE(F("Gateway name auto-generated from MAC: %s" CR), gateway_name);
+  }
+  // 旧版固件把默认前缀 rf8266/ 存进了 flash，这里迁移到新的默认前缀（omg/），免去手动改配置
+  if (mqtt_topic[0] == '\0' || strcmp(mqtt_topic, "rf8266/") == 0) {
+    strncpy(mqtt_topic, Base_Topic, sizeof(mqtt_topic) - 1);
+    mqtt_topic[sizeof(mqtt_topic) - 1] = '\0';
+    THEENGS_LOG_NOTICE(F("MQTT topic prefix migrated to: %s" CR), mqtt_topic);
   }
 
   return result;
@@ -3965,6 +4002,8 @@ void XtoSYS(const char* topicOri, JsonObject& SYSdata) { // json object decoding
         const char* src = SYSdata["gateway_name"];
         if (strlen(src) >= sizeof(gateway_name)) {
           THEENGS_LOG_WARNING(F("gateway_name too long, ignoring" CR));
+        } else if (src[0] == '\0' || strcmp(src, "auto") == 0) {
+          setGatewayNameFromMac();
         } else {
           strcpy(gateway_name, src);
         }
@@ -4238,8 +4277,15 @@ bool webSetConfig(const String& in) {
 #  endif
   if (doc.containsKey("mqtt_topic"))
     loadStrField("mqtt_topic", mqtt_topic, sizeof(mqtt_topic), doc["mqtt_topic"]);
-  if (doc.containsKey("gateway_name"))
-    loadStrField("gateway_name", gateway_name, sizeof(gateway_name), doc["gateway_name"]);
+  if (doc.containsKey("gateway_name")) {
+    const char* gw = doc["gateway_name"];
+    // 留空或填 auto 表示恢复“按 MAC 自动生成”
+    if (gw == nullptr || gw[0] == '\0' || strcmp(gw, "auto") == 0) {
+      setGatewayNameFromMac();
+    } else {
+      loadStrField("gateway_name", gateway_name, sizeof(gateway_name), gw);
+    }
+  }
 
   saveConfig();
   mqttSetupPending = true; // 让 loop 里用新参数重连

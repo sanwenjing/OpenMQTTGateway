@@ -22,6 +22,7 @@ extern bool webSendRF(unsigned long value, int protocol, int pulseLength, int bi
 // 由 main.cpp 提供
 extern bool webGetConfig(String& out);
 extern bool webSetConfig(const String& in);
+extern String buildHelpJson();
 
 ESP8266WebServer httpServer(80);
 
@@ -45,7 +46,7 @@ button{padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;border:
 </style></head><body>
 <h1>ESP8266 射频网关</h1>
 <div class=c><b>设备状态</b><table id=t><tr><td>加载中…</td><td></td></tr></table></div>
-<div class=c><a href=/config>⚙ 网关配置（MQTT / 主题）</a></div>
+<div class=c><a href=/config>⚙ 网关配置（MQTT / 主题）</a><br><a href=/help>🔧 接线与维修帮助</a></div>
 <div class=c><b>直接发码</b>
 <form onsubmit="return send()">
 value<input id=v value="12148132">
@@ -185,6 +186,63 @@ static void handleConfigPost() {
     httpServer.send(400, "text/plain", "bad json");
 }
 
+static const char PAGE_HELP[] PROGMEM = R"HTML(
+<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>接线与维修帮助</title>
+<style>
+body{font-family:-apple-system,Segoe UI,sans-serif;margin:0;padding:16px;background:#f5f6f8;color:#222}
+h1{font-size:18px;margin:0 0 6px}
+.sub{font-size:12px;color:#666;margin-bottom:12px}
+.c{background:#fff;border-radius:10px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.c b{display:block;margin-bottom:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td{padding:6px 0;border-bottom:1px solid #eee;vertical-align:top}
+td:first-child{color:#666;width:34%;word-break:break-word}
+ul{margin:0;padding-left:18px;font-size:13px;line-height:1.7}
+a{font-size:14px}
+</style></head><body>
+<h1>接线与维修帮助</h1>
+<div class=sub id=hd>加载中…</div>
+<a href=/>← 返回状态页</a>
+<div class=c><b>硬件与引脚</b><table id=hw></table></div>
+<div class=c><b>维护入口与恢复</b><table id=mt></table></div>
+<div class=c><b>错误码</b><table id=er></table></div>
+<div class=c><b>故障排查</b><ul id=ts></ul></div>
+<div class=c><b>MQTT 主题</b><table id=tp></table></div>
+<div class=c><b>说明</b><ul id=nt></ul></div>
+<script>
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function rows(el,obj){var h='';for(var k in obj){h+='<tr><td>'+esc(k)+'</td><td>'+esc(obj[k])+'</td></tr>'}document.getElementById(el).innerHTML=h}
+function list(el,arr){var h='';for(var i=0;i<arr.length;i++){h+='<li>'+esc(arr[i])+'</li>'}document.getElementById(el).innerHTML=h}
+fetch('/api/help').then(r=>r.json()).then(d=>{
+ document.getElementById('hd').textContent=(d.device||'')+' · '+d.firmware+' · '+(d.prefix||'');
+ var hw=Object.assign({},d.hardware.pins||{});
+ hw['板子']=d.hardware.board;
+ hw['供电']=d.hardware.power;
+ hw['空闲引脚']=(d.hardware.free_pins||[]).join(', ');
+ hw['编译环境']=d.build?d.build.env:'';
+ rows('hw',hw);
+ rows('mt',d.maintenance||{});
+ var er={};for(var i=0;i<(d.errors||[]).length;i++)er[d.errors[i].code]=d.errors[i].desc;
+ rows('er',er);
+ rows('tp',d.topics||{});
+ list('ts',d.troubleshooting||[]);
+ list('nt',d.notes||[]);
+}).catch(e=>{document.getElementById('hd').textContent='读取失败：'+e});
+</script></body></html>
+)HTML";
+
+static void handleHelpPage() {
+  httpServer.sendHeader("Connection", "close");
+  httpServer.send_P(200, "text/html; charset=utf-8", PAGE_HELP);
+}
+
+static void handleApiHelp() {
+  String out = buildHelpJson();
+  httpServer.sendHeader("Connection", "close");
+  httpServer.send(200, "application/json", out);
+}
+
 static const char PAGE_UPDATE[] PROGMEM = R"HTML(
 <!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>固件升级</title>
@@ -239,6 +297,8 @@ void setupWebServer8266() {
   httpServer.on("/api/config", HTTP_GET, handleConfigGet);
   httpServer.on("/api/config", HTTP_POST, handleConfigPost);
   httpServer.on("/config", handleConfigPage);
+  httpServer.on("/help", handleHelpPage);
+  httpServer.on("/api/help", handleApiHelp);
   httpServer.on("/rf/send", handleRfSend);
   httpServer.on("/update", HTTP_GET, handleUpdateForm);
   httpServer.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);

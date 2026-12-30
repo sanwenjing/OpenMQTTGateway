@@ -902,15 +902,74 @@ bool pubMQTT(String topic, unsigned long payload) {
 }
 
 // ---- 自描述：help / info / error ---------------------------------------
-// help 模板放在 PROGMEM，避免占用 RAM；发布时替换 {gw}/{version}/{prefix}。
-static const char HELP_TEMPLATE[] PROGMEM = R"json({"schema":1,"device":"{gw}","firmware":"{version}","prefix":"{prefix}","topics":{"433toMQTT":"up: 收到的433码/发射回执 {\"value\":N}","commands/MQTTto433":"down: 发射433码 {\"value\":N}, 可选 protocol/delay/length/repeat","commands/status":"down: 立即上报 SYStoMQTT (任意内容)","commands/help":"down: 重新发布本帮助 (任意内容)","commands/MQTTtoSYS/config":"down: 运行时修改配置 (JSON)","SYStoMQTT":"up: 设备状态 (周期/按需)","LWT":"up: online/offline","info":"up retained: 上线公告 ip/mac/firmware","help":"up retained: 本帮助","error":"up: 命令无效时 {\"err\":...,\"hint\":...}"},"errors":["bad_json","bad_value"],"notes":["回执表示码已发出,不代表开关动作","发码示例: {\"value\":12148132}"]})json";
+// help 模板放在 PROGMEM，避免占用 RAM；发布时替换设备信息和引脚。
+// 引脚由编译宏生成，避免文档与固件实际引脚不一致。
+static const char HELP_TEMPLATE[] PROGMEM = R"json({"schema":2,"device":"{gw}","firmware":"{version}","build":{"env":"{env}","board":"NodeMCU v1.0 / ESP8266EX / 4MB Flash","modules":["IR","RF"]},"prefix":"{prefix}","topics":{"433toMQTT":"up: 收到的433码/发射回执 {\"value\":N}","RFtoMQTT":"up: 射频诊断/参数 {\"frequency\":433.92,...}","commands/MQTTto433":"down: 发射433码 {\"value\":N}, 可选 protocol/delay/length/repeat","commands/status":"down: 立即上报 SYStoMQTT (任意内容)","commands/help":"down: 重新发布本帮助 (任意内容)","commands/MQTTtoSYS/config":"down: 运行时修改配置 (JSON)","SYStoMQTT":"up: 设备状态 (周期/按需)","LWT":"up: online/offline","info":"up retained: 上线公告 ip/mac/firmware","help":"up retained: 本帮助","error":"up: 命令无效时 {\"err\":...,\"hint\":...}"},"errors":[{"code":"bad_json","desc":"payload 不是合法 JSON"},{"code":"bad_value","desc":"缺少 value 或 value<=0"}],"hardware":{"board":"NodeMCU v1.0 / ESP8266EX / 4MB Flash","pins":{"rf_rx":"{rf_rx} (433 接收 DATA)","rf_tx":"{rf_tx} (433 发射 DATA, 与串口TX共用)","ir_rx":"{ir_rx} (红外接收)","ir_tx":"{ir_tx} (红外发射)","btn_wifi":"{btn_wifi} (单击只清WiFi)","btn_factory":"{btn_factory} (双击恢复出厂)","led_builtin":"{led}"},"power":"超再生接收模块 VCC 接 5V(VIN), 电源脚就近加 100nF+10uF 去耦; 建议换超外差模块","free_pins":["GPIO12/D6","GPIO13/D7","GPIO14/D5","GPIO15/D8"]},"maintenance":{"web":"http://<ip>/","help":"http://<ip>/help","config":"http://<ip>/config","ota":"POST http://<ip>/update, 表单 update=@firmware.bin","reset":"开机10秒内: 按住=清配置; 单击=只清WiFi(保留MQTT); 双击=恢复出厂","flash":"串口偏移 0x0, dout, 4MB; 配置区 0x3E0000~0x400000 擦除会丢配网"},"troubleshooting":["发码没反应: 先看 433toMQTT 是否收到回执; 有回执说明已发出,查开关和码值","收不到码: 看 /api/status 的 rfIsr 是否增长; 不增长查接收头供电和 D3","状态异常: 看 /api/sys 的 reset/freemem/heapfrag/rfIsr","MQTT 掉线: 看 LWT 和 SYStoMQTT 的 mqttconn"],"notes":["回执表示码已发出,不代表开关动作","发码示例: {\"value\":12148132}"]})json";
 
-void publishHelp() {
+static const char* gpioPinLabel(int gpio) {
+  switch (gpio) {
+    case 0: return "GPIO0 / D3";
+    case 1: return "GPIO1 / TX";
+    case 2: return "GPIO2 / D4";
+    case 3: return "GPIO3 / RX";
+    case 4: return "GPIO4 / D2";
+    case 5: return "GPIO5 / D1";
+    case 12: return "GPIO12 / D6";
+    case 13: return "GPIO13 / D7";
+    case 14: return "GPIO14 / D5";
+    case 15: return "GPIO15 / D8";
+    case 16: return "GPIO16 / D0";
+    default: return "GPIO?";
+  }
+}
+
+String buildHelpJson() {
   String prefix = String(mqtt_topic) + gateway_name + "/";
   String help = FPSTR(HELP_TEMPLATE);
   help.replace("{gw}", gateway_name);
   help.replace("{version}", OMG_VERSION);
+  help.replace("{env}", ENV_NAME);
   help.replace("{prefix}", prefix);
+#ifdef RF_RECEIVER_GPIO
+  help.replace("{rf_rx}", gpioPinLabel(RF_RECEIVER_GPIO));
+#else
+  help.replace("{rf_rx}", "未配置");
+#endif
+#ifdef RF_EMITTER_GPIO
+  help.replace("{rf_tx}", gpioPinLabel(RF_EMITTER_GPIO));
+#else
+  help.replace("{rf_tx}", "未配置");
+#endif
+#ifdef IR_RECEIVER_GPIO
+  help.replace("{ir_rx}", gpioPinLabel(IR_RECEIVER_GPIO));
+#else
+  help.replace("{ir_rx}", "未配置");
+#endif
+#ifdef IR_EMITTER_GPIO
+  help.replace("{ir_tx}", gpioPinLabel(IR_EMITTER_GPIO));
+#else
+  help.replace("{ir_tx}", "未配置");
+#endif
+#ifdef RESET_BTN_GPIO
+  help.replace("{btn_wifi}", gpioPinLabel(RESET_BTN_GPIO));
+#else
+  help.replace("{btn_wifi}", "未配置");
+#endif
+#ifdef RESET_BTN_GPIO_2
+  help.replace("{btn_factory}", gpioPinLabel(RESET_BTN_GPIO_2));
+#else
+  help.replace("{btn_factory}", "未配置");
+#endif
+#ifdef LED_PIN
+  help.replace("{led}", gpioPinLabel(LED_PIN));
+#else
+  help.replace("{led}", "未配置");
+#endif
+  return help;
+}
+
+void publishHelp() {
+  String help = buildHelpJson();
   pub("/help", help.c_str(), true);
 }
 
@@ -929,7 +988,7 @@ void publishGatewayInfo() {
 }
 
 void reportCommandError(const char* subject, const char* code, const char* hint) {
-  StaticJsonDocument<256> doc;
+  StaticJsonDocument<512> doc;
   doc["err"] = code;
   doc["topic"] = subject;
   doc["hint"] = hint;
@@ -3578,7 +3637,7 @@ void receivingDATA(const char* topicOri, const char* datacallback) {
 #ifdef ZgatewayRF
     // 发码命令格式不对时回一条 error，别让调用端摸黑
     if (topicOri != nullptr && String(topicOri).endsWith(subjectMQTTtoRF)) {
-      reportCommandError(subjectMQTTtoRF, "bad_json", "payload must be JSON like {\"value\":12148132}");
+      reportCommandError(subjectMQTTtoRF, "bad_json", "payload 须为合法 JSON，例如 {\"value\":12148132}");
     }
 #endif
     gatewayState = GatewayState::ERROR;

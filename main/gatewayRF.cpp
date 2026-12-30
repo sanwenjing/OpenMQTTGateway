@@ -300,7 +300,7 @@ void XtoRF(const char* topicOri, const char* datacallback) {
 
   if (data == 0) {
     THEENGS_LOG_WARNING(F("[RF] invalid code: %s" CR), datacallback);
-    reportCommandError(subjectMQTTtoRF, "bad_value", "send decimal RF code, e.g. 12148132");
+    reportCommandError(subjectMQTTtoRF, "bad_value", "请发送十进制 433 码值，例如 12148132");
   } else if ((cmpToMainTopic(topicOri, subjectMQTTtoRF)) && (valuePRT == 0) && (valuePLSL == 0) && (valueBITS == 0)) {
     THEENGS_LOG_TRACE(F("[RF] MQTTtoRF dflt" CR));
     mySwitch.setProtocol(1, 350);
@@ -386,7 +386,7 @@ void XtoRF(const char* topicOri, JsonObject& RFdata) {
       mySwitch.setRepeatTransmit(RF_EMITTER_REPEAT); // Restore the default value
     } else {
       THEENGS_LOG_WARNING(F("[RF] invalid json command (missing or zero value)" CR));
-      reportCommandError(subjectMQTTtoRF, "bad_value", "payload must be {\"value\":N} with N>0, e.g. {\"value\":12148132}");
+      reportCommandError(subjectMQTTtoRF, "bad_value", "payload 须为 {\"value\":N} 且 N>0，例如 {\"value\":12148132}");
     }
 
     enableActiveReceiver();
